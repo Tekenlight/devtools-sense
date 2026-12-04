@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Detect whether browser DevTools is open, without looking at window size.",
   "keywords": ["devtools", "detect", "developer-tools", "console", "browser"],
-  "author": "<name>",
+  "author": "Tekenlight",
   "repository": { "type": "git", "url": "git+https://github.com/Tekenlight/devtools-sense.git" },
   "homepage": "https://github.com/Tekenlight/devtools-sense#readme",
   "bugs": { "url": "https://github.com/Tekenlight/devtools-sense/issues" },
