@@ -1,0 +1,24 @@
+{
+  "name": "devtools-sense",
+  "version": "0.1.0",
+  "description": "Detect whether browser DevTools is open, without looking at window size.",
+  "keywords": ["devtools", "detect", "developer-tools", "console", "browser"],
+  "author": "<name>",
+  "repository": { "type": "git", "url": "git+https://github.com/Tekenlight/devtools-sense.git" },
+  "homepage": "https://github.com/Tekenlight/devtools-sense#readme",
+  "bugs": { "url": "https://github.com/Tekenlight/devtools-sense/issues" },
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist"],
+  "sideEffects": false,
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "devDependencies": { "typescript": "^5.9.3", "vitest": "^5.1.2" }
+}

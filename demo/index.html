@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>devtools-sense demo</title>
+<style>body{font:16px system-ui;margin:2rem}#s{font-size:2rem;font-weight:700}</style></head>
+<body>
+<h1>devtools-sense demo</h1>
+<p>Toggle DevTools (docked and undocked). Status:</p>
+<div id="s">closed</div>
+<ul id="log"></ul>
+<script type="module">
+  import { DevtoolsDetector } from '../dist/index.js';
+  const s = document.getElementById('s'), log = document.getElementById('log');
+  const d = new DevtoolsDetector({ interval: 1000, openInterval: 2000 });
+  d.onChange((r) => {
+    s.textContent = r.open ? 'OPEN (by ' + r.by + ')' : 'closed';
+    const li = document.createElement('li');
+    li.textContent = new Date().toLocaleTimeString() + ' -> ' + s.textContent;
+    log.prepend(li);
+  });
+  d.start();
+</script>
+</body>
+</html>
