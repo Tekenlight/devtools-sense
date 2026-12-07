@@ -34,7 +34,8 @@ So, about once a second, the detector:
 2. logs the same array with `console.table()` and times it,
 3. clears the console,
 4. reports **open** if `table` took more than 5× as long as a typical `log` (and over 2 ms),
-   after a second `table` confirms it when the state would change from closed to open.
+   after a second `table` confirms it when the state would change from closed to open,
+5. and, once open, reports **closed** only when `table` drops back under 2 ms.
 
 That's the whole trick. Everything else is about making it reliable and cheap.
 
@@ -123,15 +124,21 @@ Details that matter:
 - **Timing uses `performance.now()`** (with a `Date.now()` fallback). Browsers
   round this timer for privacy (to around 0.1 ms in Chrome, 1 ms in Firefox),
   which is why the rule has a 2 ms floor; see below.
-- **`console.clear()` runs after every probe** by default, so the probe output
-  doesn't pile up. You can turn this off with `clearConsole: false`.
+- **`console.clear()` runs after every probe** by default, open *or closed*.
+  Browsers keep console messages logged while DevTools is closed and show them
+  when it opens, so without the clear, one 30 × 300 table per second would pile
+  up there. The cost is that it also wipes the page's own earlier messages
+  (see [Limits](#limits-what-this-can-and-cannot-do)). You can turn it off with `clearConsole: false`.
 
 ---
 
 ## The decision rule
 
 ```
-open  =  tableTime  >  max( 5 × lowerMedian(last 5 logTimes),  2 ms )
+while closed:  open  =  tableTime > bar  (twice: probe + confirmation)
+               bar   =  max( 5 × lowerMedian(last 5 logTimes),  2 ms )
+               (on the very first probe, with one log sample: bar = 2 ms)
+while open:    open  =  tableTime > 2 ms
 ```
 
 Each part has a reason:
@@ -195,6 +202,28 @@ happen.
 The extra `table` runs only on the closed→open transition. While DevTools stays
 open, each probe still runs `table` once, so the steady-state cost is unchanged.
 The opening probe costs about twice as much (~30 ms), once.
+
+### "the first probe uses only the floor"
+
+The first `console.log` after DevTools opens pays a one-time warm-up: 8–33 ms
+in Firefox docked, up to 171 ms when DevTools opens as a separate window. On the
+very first probe that one slow sample *is* the baseline, so 5× it put the bar
+far above a real `table`, and a page that loaded with DevTools already open was
+missed until the next probe. With a single sample there's no way to tell
+warm-up from typical, so the first probe uses only the 2 ms floor. That's safe
+closed: `table` measured ≤ 1 ms there in both browsers, and the confirmation
+step still guards against a GC pause.
+
+### "once open, only the floor decides"
+
+Leaving the open state uses a different test from entering it: `table` must
+drop under the 2 ms floor. Closed, `table` is ≤ 1 ms in every measurement; open,
+it is ≥ 6 ms. The floor alone separates them, so the `log` ratio isn't needed
+here, and it was harmful: when Firefox opens DevTools as a separate window,
+`log` stays slow and noisy for several probes (171, 15, 1, 7, 1 ms), the bar
+rose to 35–75 ms, and the result flickered open → closed ×4 → open, which would
+fire false "closed" events. With the floor-only exit, that same recorded run
+gives one transition and **40 / 40** open.
 
 ### Worked example
 
@@ -356,8 +385,18 @@ With 5× / 2 ms:
 | Open, undocked window | **40 / 40** (`table` median 13.1 ms) |
 | `isDevtoolsOpen()` one-off calls, closed / docked | **0 / 40** / **40 / 40** |
 
-Unlike Firefox, Chrome's first probe after DevTools opens was detected too. The
-same script runs any Chromium browser (`BROWSER=brave-browser`).
+Chrome's first probe after DevTools opens was detected even before the
+floor-only first probe was added. The same script runs any Chromium browser
+(`BROWSER=brave-browser`), and it passes identically on a virtual display
+(`xvfb-run`), which is how CI runs it.
+
+**Continuous check.** `.github/workflows/browser-check.yml` runs both scripts
+weekly (and on pushes touching `src/` or `test/browser/`) against the runner's
+current stable Chrome and Firefox under `xvfb-run`, then
+`test/browser/check-results.mjs` fails the job on any false alarm in a closed
+phase, under 90% detection in an open phase, or a missing phase. Raw results
+are uploaded as a build artifact. Browser console internals can change in any
+release; this is how a break gets noticed.
 
 **Chromium, earlier rule.** Chromium 14x, Linux, desktop, with 10× / 1 ms:
 
@@ -377,22 +416,22 @@ no automation, using `test/browser/run.html` + `test/browser/server.mjs`.
 Firefox's own `--devtools` flag, with profile prefs choosing docked or a separate
 window and the starting panel.
 
-With the current 5× / 2 ms rule:
+With the current rule (5× / 2 ms, floor-only first probe, floor-only exit
+from open):
 
 | Scenario | Result |
 |---|---|
 | DevTools closed, 300 checks | **0** false alarms (`table` ≤ 1 ms) |
 | Closed, 300 checks under GC churn | **0** false alarms |
-| Open, docked, Console panel | **39 / 40** detected (`log` ≈ 1 ms, `table` median 14 ms) |
-| Open, docked, Inspector panel | **39 / 40** detected (`table` median 19 ms) |
-| Open, separate window | **39 / 40** detected (`table` median 16 ms) |
-| `isDevtoolsOpen()` one-off calls, closed / docked | **0 / 40** / **38 / 40** |
+| Open, docked, Console panel | **40 / 40** detected (`log` ≈ 1 ms, `table` median 14 ms) |
+| Open, docked, Inspector panel | **40 / 40** detected (`table` median 19 ms) |
+| Open, separate window | **40 / 40** detected (`table` median 16 ms) |
+| `isDevtoolsOpen()` one-off calls, closed / docked | **0 / 40** / **40 / 40** |
 
-The one miss in each open run is the **first** probe in the page: the first
-`console.log` after DevTools opens costs 8–33 ms (warm-up), which lifts the bar
-above that `table`. While polling, that only delays detection by one `interval`.
-It is per page, not per detector: fresh `isDevtoolsOpen()` calls after the first
-are detected.
+Before the two latest changes, each open run missed its **first** probe (the
+first `console.log` after DevTools opens costs 8–171 ms of warm-up, which lifted
+the bar above that `table`), and one separate-window run flickered to 34 / 40;
+see [the decision rule](#the-decision-rule).
 
 With the earlier 10× / 1 ms rule, Firefox detected only **44 / 80** open checks
 (`table` 7–27 ms against a 10 ms bar; the confirmation `table` only 6–10 ms),
@@ -415,7 +454,9 @@ test with `test/browser/run.html` before relying on it.
 | `debugger` checker, DevTools open | page frozen until resumed | — | opt-in only |
 
 Memory is a few KB for the probe data. The console is cleared after each probe,
-so nothing accumulates unless you set `clearConsole: false`.
+so nothing accumulates unless you set `clearConsole: false`; then the browser's
+stored console history grows by one probe table per check until DevTools is
+opened or the browser's own message limit is reached.
 
 To make it lighter: raise `interval` and `openInterval`, use `once: true`, start
 the detector only on pages that need it, and don't run it in development builds.
@@ -449,8 +490,12 @@ So use it for things where a signal is enough:
 - Automation (Playwright, Puppeteer, Selenium with CDP) reads as "open". That can
   be useful as a weak bot signal, but it also affects your own end-to-end tests.
   Don't start the detector in test builds, or expect "open" there.
-- While DevTools is open, the console is cleared on each probe, which affects
-  developers too. Disable the detector in development.
+- The console is cleared on every probe, **including while DevTools is
+  closed**. That wipes the page's own messages logged before DevTools was
+  opened, which is exactly what someone opening DevTools to investigate an error
+  wants to see. It affects developers too. Run the detector only in production
+  builds, use `once: true`, or accept piled-up probe tables with
+  `clearConsole: false`.
 - With DevTools' "Preserve log" setting on, `console.clear()` doesn't remove
   anything, so probe tables pile up.
 - Browser updates can change console internals. If a release breaks the timing
@@ -464,8 +509,10 @@ So use it for things where a signal is enough:
 Yes. Detection doesn't depend on layout. Undocked was one of the tested cases.
 
 **Will users see anything in their console?**
-Only if they have DevTools open. They'll see the console clear every few
-seconds. With DevTools closed there's nothing to see.
+With DevTools open, they'll see the console clear every few seconds. With it
+closed there's nothing to see at the time, but because the console is cleared
+on every probe, when they do open DevTools, messages your page logged earlier
+are gone (unless `clearConsole: false`).
 
 **How fast does it notice?**
 Opening: within `interval` (≤ 1 s by default). Closing: within `openInterval`

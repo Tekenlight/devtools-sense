@@ -82,7 +82,7 @@ interface CheckResult { open: boolean; by: 'console-timing' | 'debugger' | null 
 
 ## Tested results
 
-Google Chrome 156, current 5× / 2 ms rule, real DevTools window, no automation attached:
+Google Chrome 156, current rule, real DevTools window, no automation attached (also on a virtual display, as in CI):
 
 | Scenario | Result |
 |---|---|
@@ -92,14 +92,16 @@ Google Chrome 156, current 5× / 2 ms rule, real DevTools window, no automation 
 
 Earlier, with the 10× / 1 ms rule (Chromium 14x): 0 false alarms in 1,500 closed checks under heavy GC churn (3 without the confirmation step), and 6/6 detected after one artificially slow `console.log`.
 
-Firefox 159, current 5× / 2 ms rule, no automation attached:
+Firefox 159, current rule, no automation attached:
 
 | Scenario | Result |
 |---|---|
 | Closed (300 checks, plus 300 under GC churn) | 0 false alarms |
-| Docked (Console / Inspector) and separate window | 39/40 each (only the page's first probe missed) |
+| Docked (Console / Inspector) and separate window | 40/40 each |
 | Right after closing DevTools (100 checks) | 0 false alarms |
-| `isDevtoolsOpen()` one-off, closed / open | 0/40 / 38/40 |
+| `isDevtoolsOpen()` one-off, closed / open | 0/40 / 40/40 |
+
+A scheduled GitHub Actions job ([browser-check.yml](https://github.com/Tekenlight/devtools-sense/blob/main/.github/workflows/browser-check.yml)) re-runs these checks weekly against the current stable Chrome and Firefox, so a browser update that breaks the heuristic shows up as a failing run.
 
 See [how it works](https://github.com/Tekenlight/devtools-sense/blob/main/docs/how-it-works.md#how-it-was-tested).
 
@@ -114,17 +116,16 @@ Probe cost: under 1 ms closed, about 14 ms open (only every `openInterval`). The
 | `openInterval` | `5000` | Poll delay (ms) while open. Negative or `NaN` uses the default. |
 | `once` | `false` | Stop polling after first "open". |
 | `pauseWhenHidden` | `true` | Skip checks while the document is hidden. |
-| `clearConsole` | `true` | `console.clear()` after each probe. |
+| `clearConsole` | `true` | `console.clear()` after each probe, whether DevTools is open or closed. |
 | `debuggerThreshold` | `100` | ms before the debugger checker reports open. |
 
 ## Caveats
 
 - **Not security.** Easily bypassed, e.g. by stubbing `console.table`.
 - Playwright and Puppeteer always attach the debugging protocol, so they read as "open".
-- The console is cleared on each probe while DevTools is open. Reduce with `openInterval`, `once`, or `clearConsole: false`. With "Preserve log" on, probe output piles up.
+- **The console is cleared after every probe, including while DevTools is closed.** Browsers keep console messages logged before DevTools is opened, and the probe's tables would pile up there, so the clear is needed. But it also wipes your app's own earlier messages: someone who opens DevTools to look at an error logged a minute ago finds the console empty. Start the detector only in production builds (as in the React example), use `once: true`, or set `clearConsole: false` (probe tables then accumulate in the console). While open, raise `openInterval` to clear less often. With "Preserve log" on, probe output piles up.
 - Firefox is verified on Linux (see above); Safari is not yet verified.
-- The first probe in a page can miss an already-open DevTools (warm-up); polling catches it on the next interval.
-- Browser console internals can change and break the heuristic.
+- Browser console internals can change and break the heuristic. The weekly real-browser CI job is there to catch that early.
 
 ## Development
 

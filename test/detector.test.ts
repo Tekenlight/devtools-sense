@@ -101,6 +101,30 @@ describe('console-timing thresholds (5x log, 2 ms floor)', () => {
     slowTable = 1.5;
     expect(consoleTimingChecker().check()).toBe(false);
   });
+  it('21: first check ignores a slow warm-up log (DevTools already open)', () => {
+    slowLog = 30; // 5x would put the bar at 150 ms
+    slowTable = 20;
+    expect(consoleTimingChecker().check()).toBe(true);
+  });
+  it('23: once open, noisy log times do not flip it closed; a fast table does', () => {
+    const c = consoleTimingChecker();
+    slowTable = 20;
+    expect(c.check()).toBe(true);
+    slowLog = 15; // would lift a 5x bar to 75 ms
+    expect(c.check()).toBe(true);
+    expect(c.check()).toBe(true);
+    slowLog = 0;
+    slowTable = 0; // DevTools closed: table back under the 2 ms floor
+    expect(c.check()).toBe(false);
+  });
+  it('22: from the second check on, the 5x log ratio applies again', () => {
+    const c = consoleTimingChecker();
+    slowLog = 10;
+    expect(c.check()).toBe(false);
+    expect(c.check()).toBe(false);
+    slowTable = 20; // under 5 x 10 ms
+    expect(c.check()).toBe(false);
+  });
 });
 
 describe('debugger', () => {

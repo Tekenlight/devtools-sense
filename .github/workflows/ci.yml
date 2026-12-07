@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm audit
+
+      # Without the .js extension the compiled ESM fails to load in browsers
+      # and Node (hit once already).
+      - name: Relative imports end in .js
+        run: |
+          if grep -rnE "from '\.{1,2}/[^']*'" src | grep -v "\.js'"; then
+            echo "::error::relative imports in src/ must end in .js"
+            exit 1
+          fi
+
+      - name: Package contains only dist, README, LICENSE, package.json
+        run: |
+          npm pack --dry-run --json | node -e '
+            let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              const files = JSON.parse(s)[0].files.map((f) => f.path);
+              const bad = files.filter((p) => !/^(dist\/|README\.md$|LICENSE$|package\.json$)/.test(p));
+              console.log(files.join("\n"));
+              if (bad.length) { console.error("unexpected files:", bad); process.exit(1); }
+            });'

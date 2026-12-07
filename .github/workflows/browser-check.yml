@@ -1,0 +1,68 @@
+# Real-browser check: runs the detector in current stable Chrome and Firefox,
+# with real DevTools and no automation attached, and fails if a closed phase
+# raises a false alarm or an open phase misses more than 10% of probes.
+# The heuristic depends on browser console internals, which can change in any
+# release; this catches that before users do.
+name: Real-browser check
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'test/browser/**'
+      - '.github/workflows/browser-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  browsers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+
+      # Ubuntu 24.04 restricts unprivileged user namespaces, which Chrome's
+      # sandbox needs.
+      - name: Allow Chrome's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Browser versions
+        run: |
+          google-chrome --version
+          firefox --version
+
+      - name: Start results server
+        run: |
+          node test/browser/server.mjs > server.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf -o /dev/null http://127.0.0.1:8787/test/browser/run.html && break; sleep 0.5; done
+
+      - name: Chrome
+        run: xvfb-run -a --server-args="-screen 0 1600x1000x24" bash test/browser/chrome-auto.sh
+
+      - name: Firefox
+        run: xvfb-run -a --server-args="-screen 0 1600x1000x24" bash test/browser/firefox-auto.sh
+
+      - name: Judge results
+        run: |
+          cat server.log
+          node test/browser/check-results.mjs --expect Chrome,Firefox
+
+      - name: Upload raw results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-results
+          path: |
+            test/browser/results/
+            server.log
+          if-no-files-found: ignore

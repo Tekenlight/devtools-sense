@@ -51,15 +51,30 @@ export function consoleTimingChecker(opts: { clearConsole?: boolean } = {}): Che
       console.log(data);
       logTimes.push(now() - t0);
       if (logTimes.length > SAMPLES) logTimes.shift();
-      const bar = Math.max(lowerMedian(logTimes) * RATIO, FLOOR_MS);
+      // The first log after DevTools opens pays a one-time warm-up (8–33 ms
+      // measured in Firefox), so a single sample can't tell warm-up from
+      // typical and would lift the bar over a real table. Until there's a
+      // second sample, use only the floor: closed, table stays ≤ 1 ms, and the
+      // confirmation below still guards against a GC pause.
+      const bar =
+        logTimes.length < 2 ? FLOOR_MS : Math.max(lowerMedian(logTimes) * RATIO, FLOOR_MS);
 
-      let open = timeTable() > bar;
-      // A GC pause during table() looks just like DevTools rendering it
-      // (~1 in 500 probes under heavy memory churn). Before switching from
-      // closed to open, confirm with a second table(): real DevTools is slow
-      // every time, two GC pauses in a row practically never happen. Only on
-      // the transition, so the steady-state cost while open is unchanged.
-      if (open && !wasOpen) open = timeTable() > bar;
+      let open: boolean;
+      if (wasOpen) {
+        // Staying open only needs table to stay above the floor. Closed, table
+        // is ≤ 1 ms in every measurement and open it's ≥ 6 ms, so the floor
+        // alone separates them; the log ratio isn't needed here and would make
+        // the result flicker while log is noisy (Firefox's undocked window:
+        // logs of 171, 15, 7 ms for several probes after opening).
+        open = timeTable() > FLOOR_MS;
+      } else {
+        // A GC pause during table() looks just like DevTools rendering it
+        // (~1 in 500 probes under heavy memory churn). Before switching from
+        // closed to open, confirm with a second table(): real DevTools is slow
+        // every time, two GC pauses in a row practically never happen. Only on
+        // the transition, so the steady-state cost while open is unchanged.
+        open = timeTable() > bar && timeTable() > bar;
+      }
 
       if (clearConsole) console.clear();
       wasOpen = open;

@@ -23,13 +23,13 @@ Ship an ESM package with types and no runtime dependencies that:
 
 | Checker | Default | How it works |
 |---|---|---|
-| `console-timing` | **on** | Log a large array (30 references to one 300-key object, so 9,000 cells but only a few KB) with `console.log`, then with `console.table`. Keep the last 5 `log` times. If the `table` time is greater than `max(lowerMedian(logTimes) * 5, 2ms)`, DevTools is open (was 10× / 1 ms; Firefox's 1 ms timer and cheaper confirmation `table` made that miss ~half of opens). Then `console.clear()` (configurable). **Don't use the all-time max log time:** one slow log (e.g. a GC pause) would raise the bar forever and DevTools would never be detected again. This bug was hit once already. Use the *lower* median, so with 2 samples a single spike can't dominate. **Confirm before switching to open:** if the previous result was closed and `table` is over the bar, run `table` once more and report open only if that's over the bar too. A GC pause during `table` otherwise gives ~1 false alarm per 500 probes under memory churn. Confirm only on the closed→open transition, so the steady-state cost while open doesn't double. |
+| `console-timing` | **on** | Log a large array (30 references to one 300-key object, so 9,000 cells but only a few KB) with `console.log`, then with `console.table`. Keep the last 5 `log` times. If the `table` time is greater than `max(lowerMedian(logTimes) * 5, 2ms)`, DevTools is open (was 10× / 1 ms; Firefox's 1 ms timer and cheaper confirmation `table` made that miss ~half of opens). Then `console.clear()` (configurable). **Don't use the all-time max log time:** one slow log (e.g. a GC pause) would raise the bar forever and DevTools would never be detected again. This bug was hit once already. Use the *lower* median, so with 2 samples a single spike can't dominate. **Confirm before switching to open:** if the previous result was closed and `table` is over the bar, run `table` once more and report open only if that's over the bar too. A GC pause during `table` otherwise gives ~1 false alarm per 500 probes under memory churn. Confirm only on the closed→open transition, so the steady-state cost while open doesn't double. **First probe uses only the 2 ms floor** (one `log` sample can't tell Firefox's 8–171 ms warm-up from typical). **Once open, report closed only when `table` ≤ 2 ms**, not by the ratio: closed `table` is ≤ 1 ms and open ≥ 6 ms everywhere measured, and the ratio made Firefox's undocked window flicker open/closed while `log` was noisy. |
 | `debugger` | opt-in | Time a `new Function('debugger')` call. If it takes more than 100 ms, DevTools paused it, so it's open. This freezes the page, so it's never on by default. Build it with `new Function` so minifiers don't strip the `debugger` statement. Create that function **lazily inside `check()`**, never at creation: under a strict CSP `new Function` throws, and it must not crash the detector's constructor. |
 
 Checkers run in order, and the first one that returns `true` wins. A checker that throws counts as "can't tell" (`false`).
 Each `onChange` listener is called in its own try/catch, and its error is rethrown with `setTimeout`. A throwing listener must not skip other listeners or kill the polling loop.
 
-Verified with 5× / 2 ms, no automation attached (`test/browser/chrome-auto.sh`, `test/browser/firefox-auto.sh`): Chrome 156 closed 0/640 false alarms, open (docked Console/Elements, undocked, one-off) 160/160; Firefox 159 closed 0/640, open 155/160 (only each page's first probe missed: the first `log` after DevTools opens is slow).
+Verified with the current rule, no automation attached (`test/browser/chrome-auto.sh`, `test/browser/firefox-auto.sh`, judged by `test/browser/check-results.mjs`): Chrome 156 closed 0/640 false alarms, open (docked Console/Elements, undocked, one-off) 160/160, also under `xvfb-run`; Firefox 159 closed 0/640, open (docked Console/Inspector, undocked, one-off) 160/160. `.github/workflows/browser-check.yml` re-runs this weekly in CI.
 
 Earlier, in Chromium 14x with the 10× / 1 ms rule:
 - closed: 6 of 6 checks returned false
@@ -106,6 +106,7 @@ export { consoleTimingChecker, debuggerChecker };
   "sideEffects": false,
   "license": "MIT",
   "scripts": {
+    "prebuild": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
     "prepublishOnly": "npm run build && npm test"
@@ -135,6 +136,15 @@ Mock `console.log` / `console.table` / `console.clear` with `vi.spyOn`, and use 
 13. a throwing listener: other listeners still run, polling continues, and the error surfaces asynchronously
 14. one slow `table` followed by a fast confirmation → `false`, with `table` called twice
 15. confirmation runs only on closed→open: already open → one `table` per check; re-opening confirms again
+16. outside a browser, `check()` returns closed and never touches the console (SSR)
+17. `stop()` then `start()` inside a listener leaves exactly one polling chain
+18. negative or `NaN` `interval` / `openInterval` fall back to the defaults
+19. `table` 7.5× a 2 ms `log` → `true` (the 5× ratio, not 10×)
+20. `table` of 1.5 ms over a ~0 ms `log` → `false` (the 2 ms floor)
+21. first check with a slow warm-up `log` (30 ms) and a 20 ms `table` → `true` (floor-only first probe)
+22. from the second check on, the 5× ratio applies again
+23. once open, slow `log`s don't flip it closed; a `table` under 2 ms does
+Also: test 12 must count `Function` calls (exactly 1 over several checks, so a CSP block isn't retried) and stub it with a regular `function`: `new` on an arrow throws before its body runs, which once made the test pass without exercising anything.
 
 In polling tests, count probes with `console.log` calls (exactly one per probe), **not** `console.table` calls: a confirmed opening calls `table` twice.
 
@@ -155,8 +165,10 @@ npm test             # vitest
 npm pack --dry-run   # check the tarball has only dist/, README, LICENSE, package.json
 ```
 
+CI: `.github/workflows/ci.yml` runs build, tests, `npm audit`, the `.js` import rule and the tarball-contents check on every push to `main` and every PR. `.github/workflows/browser-check.yml` runs the real-browser suite weekly. `npm run build` empties `dist/` first (`prebuild`), so renamed or deleted sources can't leave stale files in the package.
+
 Optional real-browser check: `npx serve .`, open `/demo/index.html`, and toggle DevTools (docked and undocked).
-For a full measured run (closed, GC churn, docked, undocked, closed again, with raw `log`/`table` timings), `node test/browser/server.mjs` and open `/test/browser/run.html`; results land in the git-ignored `test/browser/results/`. For Chrome (or any Chromium browser via `BROWSER=`), `bash test/browser/chrome-auto.sh` does the same unattended, with `--auto-open-devtools-for-tabs` and a pre-written profile `Preferences` for dock state and panel. For Firefox, `bash test/browser/firefox-auto.sh` runs every phase except closed-again unattended (DevTools opened by `--devtools` plus profile prefs, so no automation is attached). The snap build refuses `kill` from here, so the test windows stay open until closed by hand. **Reload `run.html` after every rebuild**: an open page keeps the old module (the page shows the loaded rule, e.g. `rule 5x/2ms`).
+For a full measured run (closed, GC churn, docked, undocked, closed again, with raw `log`/`table` timings), `node test/browser/server.mjs` and open `/test/browser/run.html`; results land in the git-ignored `test/browser/results/`. For Chrome (or any Chromium browser via `BROWSER=`), `bash test/browser/chrome-auto.sh` does the same unattended, with `--auto-open-devtools-for-tabs` and a pre-written profile `Preferences` for dock state and panel. For Firefox, `bash test/browser/firefox-auto.sh` runs every phase except closed-again unattended (DevTools opened by `--devtools` plus profile prefs, so no automation is attached). The snap build refuses `kill` from here, so the test windows stay open until closed by hand; each run uses fresh profile folders so leftover windows can't take over a launch. Snap Firefox can't use `xvfb-run` (the page never loads), so locally run Firefox on the real display; CI's non-snap Firefox is fine under xvfb. Chrome works under `env -u WAYLAND_DISPLAY xvfb-run -a bash test/browser/chrome-auto.sh` with no windows on screen. **Reload `run.html` after every rebuild**: an open page keeps the old module (the page shows the loaded rule, e.g. `rule 5x/2ms`).
 Playwright and Puppeteer always attach the debugging protocol, so they read as "open". To test the *closed* state, launch the plain browser binary with no automation, and have the page `fetch()` POST its results to a local server.
 
 ## Publish to npm
@@ -208,7 +220,7 @@ The user creates an npm **granular access token** (publish rights for this packa
 Install, usage (vanilla and a React `useDevtoolsOpen` hook), the checker table, the tested-results table, options, and these caveats:
 - not security: easy to bypass by stubbing `console.table`
 - Playwright and Puppeteer read as "open"
-- the console is cleared on each probe while DevTools is open; reduce with `openInterval`, `once`, or `clearConsole: false`; "Preserve log" makes the probe output pile up
+- the console is cleared after every probe, **including while DevTools is closed**, which wipes the page's own earlier messages; reduce with production-only use, `openInterval`, `once`, or `clearConsole: false`; "Preserve log" makes the probe output pile up
 - Firefox and Safari not yet verified
 - browser console internals can change and break the heuristic
 

@@ -11,8 +11,11 @@ set -euo pipefail
 
 URL="http://127.0.0.1:${PORT:-8787}/test/browser/run.html"
 RESULTS="$(cd "$(dirname "$0")" && pwd)/results"
-# The snap build of Firefox can only use profiles inside $HOME.
-PROFILES="$HOME/snap/firefox/common/devtools-sense-auto"
+# The snap build of Firefox can only use profiles inside $HOME. Each run gets
+# its own folder: a Firefox left running from an earlier run (the snap refuses
+# kill) would otherwise take over the launch and open it as a new tab, with
+# no DevTools, which reads as "closed".
+PROFILES="$HOME/snap/firefox/common/devtools-sense-auto/run-$(date +%s)"
 mkdir -p "$RESULTS"
 
 curl -sf -o /dev/null "$URL" || { echo "server not running at $URL" >&2; exit 1; }
