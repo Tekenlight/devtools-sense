@@ -68,7 +68,7 @@ interface CheckResult { open: boolean; by: 'console-timing' | 'debugger' | null 
 
 - `onChange` fires only when the state flips, never on every poll.
 - A listener that throws doesn't stop other listeners or the polling loop. Its error is rethrown asynchronously, so it still shows up in your console.
-- Importing the package during SSR does nothing. Nothing touches `window` until you call `start()` or `check()` in a browser.
+- Importing the package during SSR does nothing. Nothing touches `window` until you call `start()` or `check()` in a browser; outside one, `check()` returns closed without probing.
 - `consoleTimingChecker` and `debuggerChecker` are also exported for custom setups.
 
 ## Checkers
@@ -82,14 +82,26 @@ interface CheckResult { open: boolean; by: 'console-timing' | 'debugger' | null 
 
 ## Tested results
 
-Chromium 14x, real DevTools window, no automation attached:
+Google Chrome 156, current 5× / 2 ms rule, real DevTools window, no automation attached:
 
 | Scenario | Result |
 |---|---|
-| Closed | 6/6 false |
-| Docked (Elements / Console) and undocked | 6/6 true |
-| Closed, 1,500 checks under heavy GC churn | 0 false alarms (3 without the confirmation step) |
-| Open, after one artificially slow `console.log` | 6/6 detected |
+| Closed (300 checks, plus 300 under GC churn) | 0 false alarms |
+| Docked (Console / Elements) and undocked | 40/40 each |
+| `isDevtoolsOpen()` one-off, closed / open | 0/40 / 40/40 |
+
+Earlier, with the 10× / 1 ms rule (Chromium 14x): 0 false alarms in 1,500 closed checks under heavy GC churn (3 without the confirmation step), and 6/6 detected after one artificially slow `console.log`.
+
+Firefox 159, current 5× / 2 ms rule, no automation attached:
+
+| Scenario | Result |
+|---|---|
+| Closed (300 checks, plus 300 under GC churn) | 0 false alarms |
+| Docked (Console / Inspector) and separate window | 39/40 each (only the page's first probe missed) |
+| Right after closing DevTools (100 checks) | 0 false alarms |
+| `isDevtoolsOpen()` one-off, closed / open | 0/40 / 38/40 |
+
+See [how it works](https://github.com/Tekenlight/devtools-sense/blob/main/docs/how-it-works.md#how-it-was-tested).
 
 Probe cost: under 1 ms closed, about 14 ms open (only every `openInterval`). The first probe runs just after `start()`, not inside it.
 
@@ -98,8 +110,8 @@ Probe cost: under 1 ms closed, about 14 ms open (only every `openInterval`). The
 | Option | Default | Meaning |
 |---|---|---|
 | `checkers` | `['console-timing']` | Checkers to run, in order; first `true` wins. |
-| `interval` | `1000` | Poll delay (ms) while closed. |
-| `openInterval` | `5000` | Poll delay (ms) while open. |
+| `interval` | `1000` | Poll delay (ms) while closed. Negative or `NaN` uses the default. |
+| `openInterval` | `5000` | Poll delay (ms) while open. Negative or `NaN` uses the default. |
 | `once` | `false` | Stop polling after first "open". |
 | `pauseWhenHidden` | `true` | Skip checks while the document is hidden. |
 | `clearConsole` | `true` | `console.clear()` after each probe. |
@@ -110,7 +122,8 @@ Probe cost: under 1 ms closed, about 14 ms open (only every `openInterval`). The
 - **Not security.** Easily bypassed, e.g. by stubbing `console.table`.
 - Playwright and Puppeteer always attach the debugging protocol, so they read as "open".
 - The console is cleared on each probe while DevTools is open. Reduce with `openInterval`, `once`, or `clearConsole: false`. With "Preserve log" on, probe output piles up.
-- Firefox and Safari are not yet verified.
+- Firefox is verified on Linux (see above); Safari is not yet verified.
+- The first probe in a page can miss an already-open DevTools (warm-up); polling catches it on the next interval.
 - Browser console internals can change and break the heuristic.
 
 ## Development

@@ -4,6 +4,13 @@ import { now } from '../util.js';
 const ROWS = 30;
 const COLS = 300;
 const SAMPLES = 5;
+// table must beat RATIO × a typical log, and never less than FLOOR_MS.
+// Firefox (1 ms timer) measured open as log ≈ 1 ms, table 7–27 ms, and the
+// back-to-back confirmation table only 6–10 ms, so 10× / 1 ms missed half the
+// opens. Closed, table stays ≤ 1 ms there and ≈ 0 in Chromium, so 2 ms keeps a
+// one-off hiccup from counting while 5× leaves room for real DevTools.
+const RATIO = 5;
+const FLOOR_MS = 2;
 
 // 30 references to one 300-key object: console.table still has 9,000 cells to
 // handle (~14 ms with DevTools open on a desktop, ~40× a log), while the data
@@ -44,7 +51,7 @@ export function consoleTimingChecker(opts: { clearConsole?: boolean } = {}): Che
       console.log(data);
       logTimes.push(now() - t0);
       if (logTimes.length > SAMPLES) logTimes.shift();
-      const bar = Math.max(lowerMedian(logTimes) * 10, 1);
+      const bar = Math.max(lowerMedian(logTimes) * RATIO, FLOOR_MS);
 
       let open = timeTable() > bar;
       // A GC pause during table() looks just like DevTools rendering it

@@ -23,13 +23,15 @@ Ship an ESM package with types and no runtime dependencies that:
 
 | Checker | Default | How it works |
 |---|---|---|
-| `console-timing` | **on** | Log a large array (30 references to one 300-key object, so 9,000 cells but only a few KB) with `console.log`, then with `console.table`. Keep the last 5 `log` times. If the `table` time is greater than `max(lowerMedian(logTimes) * 10, 1ms)`, DevTools is open. Then `console.clear()` (configurable). **Don't use the all-time max log time:** one slow log (e.g. a GC pause) would raise the bar forever and DevTools would never be detected again. This bug was hit once already. Use the *lower* median, so with 2 samples a single spike can't dominate. **Confirm before switching to open:** if the previous result was closed and `table` is over the bar, run `table` once more and report open only if that's over the bar too. A GC pause during `table` otherwise gives ~1 false alarm per 500 probes under memory churn. Confirm only on the closed→open transition, so the steady-state cost while open doesn't double. |
+| `console-timing` | **on** | Log a large array (30 references to one 300-key object, so 9,000 cells but only a few KB) with `console.log`, then with `console.table`. Keep the last 5 `log` times. If the `table` time is greater than `max(lowerMedian(logTimes) * 5, 2ms)`, DevTools is open (was 10× / 1 ms; Firefox's 1 ms timer and cheaper confirmation `table` made that miss ~half of opens). Then `console.clear()` (configurable). **Don't use the all-time max log time:** one slow log (e.g. a GC pause) would raise the bar forever and DevTools would never be detected again. This bug was hit once already. Use the *lower* median, so with 2 samples a single spike can't dominate. **Confirm before switching to open:** if the previous result was closed and `table` is over the bar, run `table` once more and report open only if that's over the bar too. A GC pause during `table` otherwise gives ~1 false alarm per 500 probes under memory churn. Confirm only on the closed→open transition, so the steady-state cost while open doesn't double. |
 | `debugger` | opt-in | Time a `new Function('debugger')` call. If it takes more than 100 ms, DevTools paused it, so it's open. This freezes the page, so it's never on by default. Build it with `new Function` so minifiers don't strip the `debugger` statement. Create that function **lazily inside `check()`**, never at creation: under a strict CSP `new Function` throws, and it must not crash the detector's constructor. |
 
 Checkers run in order, and the first one that returns `true` wins. A checker that throws counts as "can't tell" (`false`).
 Each `onChange` listener is called in its own try/catch, and its error is rethrown with `setTimeout`. A throwing listener must not skip other listeners or kill the polling loop.
 
-Verified in Chromium 14x with a real DevTools window and no automation attached:
+Verified with 5× / 2 ms, no automation attached (`test/browser/chrome-auto.sh`, `test/browser/firefox-auto.sh`): Chrome 156 closed 0/640 false alarms, open (docked Console/Elements, undocked, one-off) 160/160; Firefox 159 closed 0/640, open 155/160 (only each page's first probe missed: the first `log` after DevTools opens is slow).
+
+Earlier, in Chromium 14x with the 10× / 1 ms rule:
 - closed: 6 of 6 checks returned false
 - docked (Elements or Console panel) and undocked: 6 of 6 checks returned true
 - closed, 3 × 500 checks under heavy GC churn: **0** false alarms with the confirmation step, vs 3 in 1,500 without it (the probe's data shape, shared row vs separate rows, made no difference)
@@ -154,6 +156,7 @@ npm pack --dry-run   # check the tarball has only dist/, README, LICENSE, packag
 ```
 
 Optional real-browser check: `npx serve .`, open `/demo/index.html`, and toggle DevTools (docked and undocked).
+For a full measured run (closed, GC churn, docked, undocked, closed again, with raw `log`/`table` timings), `node test/browser/server.mjs` and open `/test/browser/run.html`; results land in the git-ignored `test/browser/results/`. For Chrome (or any Chromium browser via `BROWSER=`), `bash test/browser/chrome-auto.sh` does the same unattended, with `--auto-open-devtools-for-tabs` and a pre-written profile `Preferences` for dock state and panel. For Firefox, `bash test/browser/firefox-auto.sh` runs every phase except closed-again unattended (DevTools opened by `--devtools` plus profile prefs, so no automation is attached). The snap build refuses `kill` from here, so the test windows stay open until closed by hand. **Reload `run.html` after every rebuild**: an open page keeps the old module (the page shows the loaded rule, e.g. `rule 5x/2ms`).
 Playwright and Puppeteer always attach the debugging protocol, so they read as "open". To test the *closed* state, launch the plain browser binary with no automation, and have the page `fetch()` POST its results to a local server.
 
 ## Publish to npm
@@ -212,7 +215,7 @@ Install, usage (vanilla and a React `useDevtoolsOpen` hook), the checker table, 
 ## Docs
 
 `docs/how-it-works.md` explains the mechanism, the decision rule, the probe size, the polling loop, rejected approaches, test method and results, performance, and limits.
-When you change a constant (probe size, the 10× ratio, the 1 ms floor, sample count, default intervals) or add or remove a checker, update that doc and the README in the same change.
+When you change a constant (probe size, the 5× ratio, the 2 ms floor, sample count, default intervals) or add or remove a checker, update that doc and the README in the same change.
 In `package.json`, set `repository` so the README's relative link to the doc works on the npm page.
 
 ## Style

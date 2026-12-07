@@ -33,7 +33,7 @@ So, about once a second, the detector:
 1. logs a fixed table-shaped array with `console.log()` and times it,
 2. logs the same array with `console.table()` and times it,
 3. clears the console,
-4. reports **open** if `table` took more than 10× as long as a typical `log`,
+4. reports **open** if `table` took more than 5× as long as a typical `log` (and over 2 ms),
    after a second `table` confirms it when the state would change from closed to open.
 
 That's the whole trick. Everything else is about making it reliable and cheap.
@@ -107,7 +107,7 @@ sequenceDiagram
     D->>C: console.table(data) ⏱ start
     C-->>I: full table (only if attached)
     C-->>D: return ⏱ tableTime
-    D->>D: slow = tableTime > max(10 × typical log, 1 ms)
+    D->>D: slow = tableTime > max(5 × typical log, 2 ms)
     opt slow, and last result was closed
         D->>C: console.table(data) again ⏱
         D->>D: slow = second time is over the bar too
@@ -121,8 +121,8 @@ Details that matter:
   *same* object with 300 numeric keys (`k0…k299`). That makes it cheap to keep
   in memory (a few KB) while still giving `console.table` 9,000 cells to handle.
 - **Timing uses `performance.now()`** (with a `Date.now()` fallback). Browsers
-  round this timer for privacy (to around 0.1 ms in Chrome), which is why the
-  rule has a 1 ms floor; see below.
+  round this timer for privacy (to around 0.1 ms in Chrome, 1 ms in Firefox),
+  which is why the rule has a 2 ms floor; see below.
 - **`console.clear()` runs after every probe** by default, so the probe output
   doesn't pile up. You can turn this off with `clearConsole: false`.
 
@@ -131,16 +131,25 @@ Details that matter:
 ## The decision rule
 
 ```
-open  =  tableTime  >  max( 10 × lowerMedian(last 5 logTimes),  1 ms )
+open  =  tableTime  >  max( 5 × lowerMedian(last 5 logTimes),  2 ms )
 ```
 
 Each part has a reason:
 
-### "10×"
+### "5×"
 
-With DevTools open, `table` was measured at **~40–80×** a `log` for the same
-data (~40× at the chosen size, ~80× at 50 × 500). With it closed, both are at timer resolution (≈ 0 ms). 10× sits far from
-both, so normal jitter can't cross it in either direction.
+With DevTools open, Chromium measured `table` at **~40–80×** a `log` for the same
+data (~40× at the chosen size, ~80× at 50 × 500). Firefox is much closer: its
+timer only counts whole milliseconds, an open `log` reads ~1 ms, and `table`
+reads 7–27 ms. The confirmation `table` (see below), run straight after the
+first, is cheaper still in Firefox: 6–10 ms.
+
+An earlier version used **10×** with a 1 ms floor. In Firefox that put the bar at
+10 ms, right on top of the open timings, so only **44 / 80** open checks were
+reported and the result flickered. Replaying the same recorded timings, 5× with a
+2 ms floor detects **80 / 80** while still giving **0 / 374** false alarms with
+DevTools closed. With it closed, both timings are at timer resolution (≈ 0 ms) in
+both browsers, so the floor, not the ratio, decides the closed case.
 
 ### "lower median of the last 5 log times"
 
@@ -158,12 +167,13 @@ outliers drop out. With an even number of samples, the *lower* of the two middle
 values is used. With only 2 samples, an ordinary median would be the average,
 and a single spike would still dominate.
 
-### "1 ms floor"
+### "2 ms floor"
 
-With DevTools closed, both timings are around 0–0.2 ms, and 10 × 0 is 0. Without
-a floor, timer rounding alone (0.0 vs 0.1 ms) could flip the result. Requiring at
-least 1 ms means noise can't trigger it, while a real DevTools `table` (~14 ms)
-clears it easily.
+With DevTools closed, both timings are around 0–0.2 ms (Chromium) or 0–1 ms
+(Firefox), and 5 × 0 is 0. Without a floor, timer rounding alone could flip the
+result. In Firefox a closed `table` sometimes reads exactly 1 ms, so the floor
+must sit above one timer tick: 2 ms. A real DevTools `table` (6 ms or more in
+every measurement) still clears it easily.
 
 ### "confirm before switching to open"
 
@@ -191,22 +201,22 @@ The opening probe costs about twice as much (~30 ms), once.
 | | DevTools closed | DevTools open |
 |---|---|---|
 | typical `log` | 0.2 ms | 0.4 ms |
-| bar = max(10 × log, 1 ms) | 2 ms | 4 ms |
+| bar = max(5 × log, 2 ms) | 2 ms | 2 ms |
 | `table` | 0.0 ms | 14 ms |
-| result | 0.0 > 2 → **closed** | 14 > 4 → **open** |
+| result | 0.0 > 2 → **closed** | 14 > 2 → **open** |
 
 ---
 
 ## Choosing the probe size
 
 Bigger data gives a clearer signal, but it also freezes the page for longer on
-every probe while DevTools is open. Measured in Chromium with DevTools open (median of 8 runs; 30 × 300 over 2 separate browser launches). "Margin" is how far `table` is above the bar of 10 × `log`:
+every probe while DevTools is open. Measured in Chromium with DevTools open (median of 8 runs; 30 × 300 over 2 separate browser launches). The size was chosen when the bar was 10 × `log`; both margins are shown:
 
-| Rows × columns | `log` | `table` | Margin over the 10× bar | Verdict |
+| Rows × columns | `log` | `table` | Margin over 10× / over 5× + 2 ms | Verdict |
 |---|---|---|---|---|
-| 50 × 500 | 0.5 ms | 40.8 ms (min 34.1) | ~8× | works, but heavy |
-| **30 × 300** | **0.35 ms** | **14.2 ms (min 12.8)** | **~4×** | **chosen** |
-| 20 × 200 | 0.3 ms | 8.4 ms (min 6.4) | ~2–3× | too close to the bar |
+| 50 × 500 | 0.5 ms | 40.8 ms (min 34.1) | ~8× / ~16× | works, but heavy |
+| **30 × 300** | **0.35 ms** | **14.2 ms (min 12.8)** | **~4× / ~7×** | **chosen** |
+| 20 × 200 | 0.3 ms | 8.4 ms (min 6.4) | ~2–3× / ~4× | too little headroom for Firefox, where `table` runs 6–10 ms even at 30 × 300 |
 | 10 × 100 | 0.4 ms | 1.6 ms | none | fails |
 | 5 × 50 | 0.3 ms | 0.6 ms | none | fails |
 
@@ -241,7 +251,10 @@ stateDiagram-v2
   noticed.
 - **A `setTimeout` chain, not `setInterval`.** Each tick schedules the next one
   after it finishes, using the delay that fits the new state. Probes never
-  overlap or queue up.
+  overlap or queue up. Calling `stop()` and then `start()` from inside a
+  listener still leaves exactly one chain. A negative or non-numeric
+  `interval`/`openInterval` falls back to the default rather than polling
+  nonstop.
 - **`once: true`** stops after the first "open". There's no further cost, and
   nothing more appears in the console.
 - **Hidden tabs are skipped.** If `document.visibilityState === 'hidden'`, the
@@ -252,8 +265,9 @@ stateDiagram-v2
 - **Errors are contained.** A checker that throws counts as "can't tell". A
   listener that throws doesn't stop the other listeners or the loop; its error is
   rethrown asynchronously so it still shows up in your error tracking.
-- **SSR-safe.** `start()` and `isDevtoolsOpen()` do nothing outside a browser,
-  so importing the package during server rendering is fine.
+- **SSR-safe.** `start()`, `check()` and `isDevtoolsOpen()` do nothing outside a
+  browser (no probe, no server log output), so importing the package during
+  server rendering is fine.
 
 ---
 
@@ -279,7 +293,9 @@ Implementation notes:
 - That function is created **inside `check()`**, not up front. Sites with a strict
   Content Security Policy (no `'unsafe-eval'`) block `new Function`. Creating it
   lazily means the checker just reports "can't tell" instead of crashing the
-  detector's constructor.
+  detector's constructor. A blocked attempt is remembered and never retried:
+  each attempt fires a CSP violation (and possibly a `report-uri` request), which
+  would otherwise happen on every poll.
 
 Enable it as a second line of defense:
 
@@ -325,7 +341,25 @@ itself and `fetch()`-POSTed its results to a small local server. For the open
 cases, Chromium was started with `--auto-open-devtools-for-tabs`, and the
 DevTools window was confirmed through the browser's target list.
 
-Results (Chromium 14x, Linux, desktop):
+**Chrome, current rule.** Google Chrome 156 (Linux), plain browser with a fresh
+profile and no automation, run unattended by `test/browser/chrome-auto.sh`:
+DevTools is opened by Chrome's own `--auto-open-devtools-for-tabs` flag, and a
+pre-written profile `Preferences` file sets the dock state and starting panel.
+With 5× / 2 ms:
+
+| Scenario | Result |
+|---|---|
+| DevTools closed, 300 checks | **0** false alarms (`table` ≤ 0.2 ms) |
+| Closed, 300 checks under GC churn | **0** false alarms (`table` ≤ 0.3 ms) |
+| Open, docked, Console panel | **40 / 40** (`log` 0.3 ms, `table` median 11.4 ms) |
+| Open, docked, Elements panel | **40 / 40** (`table` median 14.0 ms) |
+| Open, undocked window | **40 / 40** (`table` median 13.1 ms) |
+| `isDevtoolsOpen()` one-off calls, closed / docked | **0 / 40** / **40 / 40** |
+
+Unlike Firefox, Chrome's first probe after DevTools opens was detected too. The
+same script runs any Chromium browser (`BROWSER=brave-browser`).
+
+**Chromium, earlier rule.** Chromium 14x, Linux, desktop, with 10× / 1 ms:
 
 | Scenario | Result |
 |---|---|
@@ -337,8 +371,37 @@ Results (Chromium 14x, Linux, desktop):
 | Open, after an artificially slow `console.log` | open 6/6 |
 | Probe timing at 30 × 300 (2 launches each) | closed: `table` 0.0 ms · open: `table` 12.8–14.3 ms vs `log` 0.3–0.4 ms |
 
-**Not yet verified:** Firefox and Safari. Their DevTools use different internals,
-so test with `demo/index.html` before relying on them.
+**Firefox.** Firefox 159 (snap, Linux), plain browser with a fresh profile and
+no automation, using `test/browser/run.html` + `test/browser/server.mjs`.
+`test/browser/firefox-auto.sh` runs it unattended: DevTools is opened by
+Firefox's own `--devtools` flag, with profile prefs choosing docked or a separate
+window and the starting panel.
+
+With the current 5× / 2 ms rule:
+
+| Scenario | Result |
+|---|---|
+| DevTools closed, 300 checks | **0** false alarms (`table` ≤ 1 ms) |
+| Closed, 300 checks under GC churn | **0** false alarms |
+| Open, docked, Console panel | **39 / 40** detected (`log` ≈ 1 ms, `table` median 14 ms) |
+| Open, docked, Inspector panel | **39 / 40** detected (`table` median 19 ms) |
+| Open, separate window | **39 / 40** detected (`table` median 16 ms) |
+| `isDevtoolsOpen()` one-off calls, closed / docked | **0 / 40** / **38 / 40** |
+
+The one miss in each open run is the **first** probe in the page: the first
+`console.log` after DevTools opens costs 8–33 ms (warm-up), which lifts the bar
+above that `table`. While polling, that only delays detection by one `interval`.
+It is per page, not per detector: fresh `isDevtoolsOpen()` calls after the first
+are detected.
+
+With the earlier 10× / 1 ms rule, Firefox detected only **44 / 80** open checks
+(`table` 7–27 ms against a 10 ms bar; the confirmation `table` only 6–10 ms),
+which is why the rule changed. Closing DevTools (done by hand; can't be
+automated without attaching a debugger) made `table` drop back to 0 ms from the
+very next probe: **0 / 100** false alarms right after closing.
+
+**Not yet verified:** Safari. Its Web Inspector uses different internals, so
+test with `test/browser/run.html` before relying on it.
 
 ---
 

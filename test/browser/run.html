@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>devtools-sense real-browser test</title>
+<style>
+  body { font: 16px system-ui, sans-serif; margin: 2rem; max-width: 46rem; }
+  .phase { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  .phase.done { border-color: #2a7; }
+  .phase h2 { margin: 0 0 .4rem; font-size: 1.1rem; }
+  .instr { font-weight: 600; }
+  button { font: inherit; padding: .4rem 1rem; }
+  .status { margin-top: .5rem; font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>devtools-sense real-browser test</h1>
+<p>Run the phases top to bottom. Click <b>Start</b> after setting DevTools up as described; you have 3 seconds
+before checks begin. Keep this tab visible and don't touch DevTools while a phase runs.</p>
+<p id="env"></p>
+<div id="phases"></div>
+
+<script type="module">
+  import { DevtoolsDetector, isDevtoolsOpen } from '/dist/index.js';
+
+  const PHASES = [
+    { id: 'closed', n: 300, gap: 50, instr: 'DevTools CLOSED.', note: 'Counts false alarms.' },
+    { id: 'closed-churn', n: 300, gap: 50, churn: true, instr: 'DevTools CLOSED.', note: 'Same, with heavy garbage-collection churn.' },
+    { id: 'docked', n: 40, gap: 250, instr: 'Open DevTools DOCKED (F12), Console panel, then click Start.' },
+    { id: 'docked-inspector', n: 40, gap: 250, instr: 'DevTools DOCKED, switch to the Inspector panel, then click Start.' },
+    { id: 'docked-elements', n: 40, gap: 250, instr: 'Chromium: DevTools DOCKED, Elements panel, then click Start.' },
+    { id: 'undocked', n: 40, gap: 250, instr: 'DevTools in a SEPARATE WINDOW (⋯ menu → Separate Window), then click Start here.' },
+    { id: 'oneshot-closed', n: 40, gap: 250, oneshot: true, instr: 'DevTools CLOSED.', note: 'isDevtoolsOpen() one-off calls.' },
+    { id: 'oneshot-open', n: 40, gap: 250, oneshot: true, instr: 'DevTools OPEN (docked), then click Start.', note: 'isDevtoolsOpen() one-off calls.' },
+    { id: 'closed-again', n: 100, gap: 50, instr: 'CLOSE DevTools again, then click Start.', note: 'Checks the detector recovers.' },
+  ];
+
+  // Time each console call the detector makes, so we can see the raw gap
+  // between log and table, not just the verdict.
+  let current = null;
+  const orig = { log: console.log, table: console.table };
+  console.log = function (...a) {
+    const t = performance.now();
+    orig.log.apply(console, a);
+    if (current) current.logMs = performance.now() - t;
+  };
+  console.table = function (...a) {
+    const t = performance.now();
+    orig.table.apply(console, a);
+    if (current) current.tableMs.push(performance.now() - t);
+  };
+
+  function timerResolution() {
+    let min = Infinity;
+    for (let i = 0; i < 200; i++) {
+      const a = performance.now();
+      let b = a;
+      while (b === a) b = performance.now();
+      min = Math.min(min, b - a);
+    }
+    return min;
+  }
+  const res = timerResolution();
+  const ua = navigator.userAgent;
+  const m = ua.match(/(Firefox|Edg|OPR|Chrome|Version)\/(\d+)/);
+  // ?label= names the browser in results (Brave, for one, reports itself as Chrome).
+  const label = new URLSearchParams(location.search).get('label');
+  const browser = label || (m ? (m[1] === 'Version' ? 'Safari' : m[1]) + m[2] : 'unknown');
+  // Show the rule this page actually loaded: a page left open across a rebuild
+  // keeps running the old module, which once made a whole run test stale code.
+  const src = await (await fetch('/dist/checkers/consoleTiming.js', { cache: 'no-store' })).text();
+  const rule = `${src.match(/RATIO = ([\d.]+)/)?.[1] ?? '10'}x/${src.match(/FLOOR_MS = ([\d.]+)/)?.[1] ?? '1'}ms`;
+  document.getElementById('env').textContent =
+    `${ua} · performance.now() resolution ≈ ${res.toFixed(3)} ms · rule ${rule} (reload the page after every rebuild)`;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function run(p, statusEl, wait = 3) {
+    for (let s = wait; s > 0; s--) {
+      statusEl.textContent = `starting in ${s}…`;
+      await sleep(1000);
+    }
+    let junk = [];
+    const churn = p.churn
+      ? setInterval(() => {
+          junk = Array.from({ length: 50000 }, (_, i) => ({ i, s: 'x' + i }));
+        }, 5)
+      : null;
+    const d = new DevtoolsDetector();
+    const checks = [];
+    for (let i = 0; i < p.n; i++) {
+      current = { logMs: NaN, tableMs: [] };
+      const r = p.oneshot ? { open: isDevtoolsOpen() } : d.check();
+      checks.push({ open: r.open, logMs: current.logMs, tableMs: current.tableMs });
+      current = null;
+      const open = checks.filter((c) => c.open).length;
+      statusEl.textContent = `check ${i + 1}/${p.n} · reported open ${open}`;
+      await sleep(p.gap);
+    }
+    if (churn) clearInterval(churn);
+    junk = null;
+    const open = checks.filter((c) => c.open).length;
+    await fetch('/results', {
+      method: 'POST',
+      body: JSON.stringify({ browser, userAgent: ua, rule, phase: p.id, timerResolutionMs: res, checks }),
+    });
+    statusEl.textContent = `done · reported open ${open}/${p.n} · sent`;
+  }
+
+  // One phase at a time: concurrent runs share the console hooks and the
+  // DevTools state, which makes their results meaningless.
+  const buttons = [];
+  const host = document.getElementById('phases');
+  PHASES.forEach((p, idx) => {
+    const box = document.createElement('div');
+    box.className = 'phase';
+    box.innerHTML = `<h2>${idx + 1}. ${p.id}</h2><div class="instr"></div><div></div>
+      <button>Start</button><div class="status"></div>`;
+    box.querySelector('.instr').textContent = p.instr;
+    box.children[2].textContent = p.note ?? '';
+    const btn = box.querySelector('button');
+    const status = box.querySelector('.status');
+    buttons.push(btn);
+    btn.onclick = async () => {
+      for (const b of buttons) b.disabled = true;
+      try {
+        await run(p, status);
+        box.classList.add('done');
+      } catch (e) {
+        status.textContent = 'error: ' + e;
+      }
+      for (const b of buttons) b.disabled = false;
+    };
+    host.append(box);
+    p.box = box;
+  });
+
+  // ?auto=closed,closed-churn runs those phases in order with no clicks, for
+  // launches where DevTools is set up by the browser itself (e.g. Firefox's
+  // --devtools flag plus profile prefs), so no automation is attached. The
+  // first phase waits longer to let a DevTools window finish opening.
+  const auto = new URLSearchParams(location.search).get('auto');
+  if (auto) {
+    for (const b of buttons) b.disabled = true;
+    const ids = auto.split(',');
+    for (let i = 0; i < ids.length; i++) {
+      const p = PHASES.find((x) => x.id === ids[i]);
+      if (!p) continue;
+      await run(p, p.box.querySelector('.status'), i === 0 ? 8 : 2);
+      p.box.classList.add('done');
+    }
+  }
+</script>
+</body>
+</html>

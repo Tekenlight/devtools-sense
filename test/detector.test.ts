@@ -26,6 +26,19 @@ beforeEach(() => {
   clearSpy = vi.spyOn(console, 'clear').mockImplementation(() => {});
 });
 
+// Detector.check() does nothing outside a browser, so give it one.
+function stubBrowser(isHidden: () => boolean = () => false): void {
+  vi.stubGlobal('window', {});
+  vi.stubGlobal('document', {
+    get hidden() {
+      return isHidden();
+    },
+    get visibilityState() {
+      return isHidden() ? 'hidden' : 'visible';
+    },
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -78,28 +91,47 @@ describe('console-timing', () => {
   });
 });
 
+describe('console-timing thresholds (5x log, 2 ms floor)', () => {
+  it('19: table 7.5x a 2 ms log -> true (the old 10x rule missed this)', () => {
+    slowLog = 2;
+    slowTable = 15;
+    expect(consoleTimingChecker().check()).toBe(true);
+  });
+  it('20: table of 1.5 ms over a ~0 ms log -> false (below the 2 ms floor)', () => {
+    slowTable = 1.5;
+    expect(consoleTimingChecker().check()).toBe(false);
+  });
+});
+
 describe('debugger', () => {
   it('4: no pause -> false', () => {
     expect(debuggerChecker().check()).toBe(false);
   });
   it('12: Function throwing does not crash constructor; check() is closed', () => {
+    stubBrowser();
     const real = globalThis.Function;
-    const d = (() => {
-      vi.stubGlobal('Function', () => {
+    let attempts = 0;
+    const results = (() => {
+      // A regular function: `new` on an arrow throws before its body runs.
+      vi.stubGlobal('Function', function () {
+        attempts++;
         throw new Error('CSP');
       });
       try {
         const det = new DevtoolsDetector({ checkers: ['debugger'] });
-        return det.check();
+        return [det.check(), det.check(), det.check()];
       } finally {
         globalThis.Function = real;
       }
     })();
-    expect(d).toEqual({ open: false, by: null });
+    for (const r of results) expect(r).toEqual({ open: false, by: null });
+    // Not retried: each attempt would fire another CSP violation report.
+    expect(attempts).toBe(1);
   });
 });
 
 describe('detector', () => {
+  beforeEach(() => stubBrowser());
   it('5: onChange fires only on flips and reports by', () => {
     const d = new DevtoolsDetector();
     const events: unknown[] = [];
@@ -121,6 +153,13 @@ describe('detector', () => {
     });
     expect(new DevtoolsDetector().check()).toEqual({ open: false, by: null });
   });
+  it('16: outside a browser check() is closed and never probes', () => {
+    vi.unstubAllGlobals();
+    slowTable = 20;
+    expect(new DevtoolsDetector().check()).toEqual({ open: false, by: null });
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(tableSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('polling', () => {
@@ -130,15 +169,7 @@ describe('polling', () => {
   beforeEach(() => {
     hidden = false;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-    vi.stubGlobal('window', {});
-    vi.stubGlobal('document', {
-      get hidden() {
-        return hidden;
-      },
-      get visibilityState() {
-        return hidden ? 'hidden' : 'visible';
-      },
-    });
+    stubBrowser(() => hidden);
   });
 
   it('7: probes every interval while closed, openInterval while open', () => {
@@ -201,6 +232,45 @@ describe('polling', () => {
     expect(() => vi.advanceTimersByTime(1)).toThrow('boom'); // surfaces asynchronously
     vi.advanceTimersByTime(5000);
     expect(logSpy).toHaveBeenCalledTimes(2);
+    d.stop();
+  });
+
+  it('17: stop() then start() inside a listener keeps a single polling chain', () => {
+    slowTable = 20;
+    const d = new DevtoolsDetector({ openInterval: 5000 });
+    let restarted = false;
+    d.onChange(() => {
+      if (restarted) return;
+      restarted = true;
+      d.stop();
+      d.start();
+    });
+    d.start();
+    vi.advanceTimersByTime(0); // probe 1 flips to open; the listener restarts
+    // The restart's 0 ms timer, scheduled during a fake-timer tick, is due at 1 ms.
+    vi.advanceTimersByTime(1);
+    expect(logSpy).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(5000);
+    expect(logSpy).toHaveBeenCalledTimes(3); // one chain, not two
+    vi.advanceTimersByTime(5000);
+    expect(logSpy).toHaveBeenCalledTimes(4);
+    d.stop();
+  });
+
+  it('18: invalid intervals fall back to the defaults', () => {
+    const d = new DevtoolsDetector({ interval: -1, openInterval: Number.NaN }).start();
+    vi.advanceTimersByTime(0);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(999);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(logSpy).toHaveBeenCalledTimes(2);
+    slowTable = 20;
+    vi.advanceTimersByTime(1000); // flips to open
+    vi.advanceTimersByTime(4999);
+    expect(logSpy).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(1);
+    expect(logSpy).toHaveBeenCalledTimes(4);
     d.stop();
   });
 });

@@ -9,6 +9,12 @@ function build(name: CheckerName, o: DetectorOptions): Checker {
     : consoleTimingChecker({ clearConsole: o.clearConsole });
 }
 
+// A negative or NaN delay makes setTimeout fire at once, so the detector would
+// probe (and clear the console) nonstop. Fall back to the default instead.
+function delay(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && v >= 0 && Number.isFinite(v) ? v : fallback;
+}
+
 export class DevtoolsDetector {
   private readonly checkers: Checker[];
   private readonly interval: number;
@@ -22,8 +28,8 @@ export class DevtoolsDetector {
 
   constructor(opts: DetectorOptions = {}) {
     this.checkers = (opts.checkers ?? ['console-timing']).map((n) => build(n, opts));
-    this.interval = opts.interval ?? 1000;
-    this.openInterval = opts.openInterval ?? 5000;
+    this.interval = delay(opts.interval, 1000);
+    this.openInterval = delay(opts.openInterval, 5000);
     this.once = opts.once ?? false;
     this.pauseWhenHidden = opts.pauseWhenHidden ?? true;
   }
@@ -37,6 +43,9 @@ export class DevtoolsDetector {
   }
 
   check(): CheckResult {
+    // During SSR there is no DevTools to find, and probing would dump the
+    // probe table into the server's logs.
+    if (!isBrowser()) return { open: false, by: null };
     let result: CheckResult = { open: false, by: null };
     for (const c of this.checkers) {
       let hit = false;
@@ -93,11 +102,14 @@ export class DevtoolsDetector {
   }
 
   private tick(): void {
+    this.timer = null;
     if (!this.running) return;
     const hidden = this.pauseWhenHidden && (document.hidden || document.visibilityState === 'hidden');
     if (!hidden) {
       this.check();
-      if (!this.running) return; // a listener called stop()
+      // A listener called stop(), or stop() then start(), which already
+      // scheduled a fresh chain; scheduling here too would double the polling.
+      if (!this.running || this.timer !== null) return;
       if (this.open && this.once) {
         this.stop();
         return;
